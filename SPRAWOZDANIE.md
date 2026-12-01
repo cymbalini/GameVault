@@ -3,7 +3,7 @@
 **Przedmiot:** Programowanie w języku Python (`IwIK-S1`)  
 **Temat:** Relacyjna baza danych SQLite  
 **Autor:** Krzysztof Nowak  
-**Data:** 24.11.2026
+**Data:** 01.12.2026
 
 ---
 
@@ -75,16 +75,25 @@ HAVING COALESCE(SUM(inventory_items.gold_value), 0.0) >= ?
 
 Opcja 16 atomowo przenosi przedmiot między bohaterami. Transfer najpierw zmienia przypisanie w otwartej transakcji, a następnie sprawdza limit plecaka. Jeśli limit zostałby przekroczony, metoda zgłasza `ValueError`, a blok `with connection:` wycofuje zmianę.
 
-## 6. Weryfikacja
+## 6. Wątek roboczy
+
+`ResourceMiningWorker` wydobywa niewielki łup w konfigurowalnych odstępach czasu. Sprawdza wagę plecaka przed każdym cyklem, a gdy brakuje miejsca, zatrzymuje przyjmowanie łupu. Licznik jest chroniony przez `threading.Lock`, a logi trafiają do ograniczonej kolejki `queue.Queue`. CLI odbiera komunikaty i wyświetla je poza wątkiem roboczym.
+
+Wątek czeka przez `threading.Event.wait()`, więc `stop()` może go obudzić bez czekania na cały interwał. Przy zamknięciu aplikacji wykonywane są `stop()` i `join()`. Worker pobiera dane przez repozytorium; każde odczytanie SQLite tworzy własne połączenie w wątku, który z niego korzysta.
+
+## 7. Weryfikacja
 
 Testy uruchamia się z katalogu głównego projektu:
 
 ```text
 python src/tests/test_manager.py
 python src/tests/test_models.py
-python src/tests/test_database1.py
+python src/tests/test_database.py
+python test_worker.py
 ```
 
-`src/tests/test_database1.py` sprawdza dwie tabele, klucz obcy, kaskadowe usuwanie, migrację JSON, ochronę przed SQL Injection, filtry i białą listę sortowania, dwa raporty JOIN, oddzielne dane bohaterów oraz rollback transferu, który przekracza udźwig. Testy migracji używają tymczasowych plików, więc nie zmieniają właściwego zapisu gry. `test_manager.py` sprawdza polimorficzną moc i limit wagi, zapis i odczyt typów przedmiotów oraz integralność bazy.
+`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start wątku, komunikaty z kolejki, spójność licznika, uwzględnianie udźwigu i zatrzymanie przy długim interwale. Testy korzystają z krótkich interwałów i tymczasowej bazy.
+
+`test_manager.py` sprawdza polimorficzną moc i limit wagi, zapis i odczyt typów przedmiotów oraz integralność bazy.
 
 `test_models.py` sprawdza walidację przedmiotów, sortowanie, dziedziczenie i odtworzenie ekwipunku z serializacji.

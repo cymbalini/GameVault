@@ -18,13 +18,16 @@ SQLite jest częścią biblioteki standardowej Pythona. Nie trzeba instalować o
 - Monitor w tle co 5 sekund sprawdza plecaki i kolejkuje ostrzeżenia po osiągnięciu 80% udźwigu.
 - Wątek kończy pracę po ustawieniu `threading.Event`; `join()` czeka na jego zatrzymanie.
 - Monitor wykonuje operacje SQLite przez własne połączenie, nie współdzielone z wątkiem CLI.
+- `ResourceMiningWorker` wydobywa rudę dla aktywnego bohatera, synchronizuje stan przez `threading.Lock` i kolejkuje logi przez `queue.Queue`.
+- Kopalnię można uruchomić, zatrzymać, podejrzeć i odebrać z niej złoto z poziomu menu. Nie wydobywa, gdy zabraknie udźwigu.
 
 Ostrzeżenia z kolejki są wyświetlane po powrocie do menu. Baza używa pliku `src/data/gamevault.db`.
 
 ## Testy
 
 ```text
-python test_database.py
+python src/tests/test_database.py
 python src/tests/test_manager.py
 python src/tests/test_models.py
+python test_worker.py
 ```
