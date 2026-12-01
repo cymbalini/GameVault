@@ -34,9 +34,11 @@ class SQLiteStorage:
 
     def _connect(self):
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.file_path)
+        # Każda metoda tworzy i zamyka własne połączenie w swoim wątku.
+        connection = sqlite3.connect(self.file_path, timeout=5)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 5000")
         return connection
 
     def _create_tables(self, connection):

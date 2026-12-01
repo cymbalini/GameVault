@@ -1,5 +1,7 @@
+import queue
 from CsvExporter import CsvExporter
 from src.models import Weapon, Armor, Potion, MiscItem
+from monitor import InventoryMonitor
 from repository import GameRepository
 from validators import InputValidator
 
@@ -12,13 +14,37 @@ class GameVaultApp:
         self.repository = repository or GameRepository()
         self.validator = validator or InputValidator()
         self.exporter = exporter or CsvExporter()
+        self.monitor = InventoryMonitor(self.repository)
 
     def run(self):
-        self.print_menu()
-        running = True
-        while running:
-            choice = self.validator.getNonEmptyString("Wybierz opcję [1-16]: ")
-            running = self.handle_choice(choice)
+        self.monitor.start()
+        try:
+            self.print_menu()
+            running = True
+            while running:
+                choice = self.validator.getNonEmptyString("Wybierz opcję [1-16]: ")
+                self.show_monitor_messages()
+                running = self.handle_choice(choice)
+                self.show_monitor_messages()
+        finally:
+            self.monitor.stop()
+
+    def show_monitor_messages(self):
+        while True:
+            try:
+                message = self.monitor.messages.get_nowait()
+            except queue.Empty:
+                break
+
+            if message["type"] == "weight_warning":
+                print(
+                    f"\nALERT: Plecak bohatera {message['character_name']} "
+                    f"jest zapełniony w co najmniej 80% "
+                    f"({message['total_weight_kg']:.2f}/"
+                    f"{message['max_weight_kg']:.2f} kg)."
+                )
+            elif message["type"] == "database_error":
+                print(f"\nMonitor nie odczytał bazy danych: {message['message']}")
 
     def handle_choice(self, choice):
 
