@@ -75,11 +75,13 @@ HAVING COALESCE(SUM(inventory_items.gold_value), 0.0) >= ?
 
 Opcja 16 atomowo przenosi przedmiot między bohaterami. Transfer najpierw zmienia przypisanie w otwartej transakcji, a następnie sprawdza limit plecaka. Jeśli limit zostałby przekroczony, metoda zgłasza `ValueError`, a blok `with connection:` wycofuje zmianę.
 
-## 6. Wątek roboczy
+## 6. Wątki producentów i konsumentów
 
-`ResourceMiningWorker` wydobywa niewielki łup w konfigurowalnych odstępach czasu. Sprawdza wagę plecaka przed każdym cyklem, a gdy brakuje miejsca, zatrzymuje przyjmowanie łupu. Licznik jest chroniony przez `threading.Lock`, a logi trafiają do ograniczonej kolejki `queue.Queue`. CLI odbiera komunikaty i wyświetla je poza wątkiem roboczym.
+`ResourceMiningWorker` jest przygotowany na większe obciążenie w kolejnych wymaganiach. Kilku producentów tworzy łup, a kilku konsumentów odbiera go z ograniczonej kolejki `queue.Queue(maxsize=100)`. Ograniczony rozmiar kolejki zapobiega nieograniczonemu gromadzeniu danych, a komunikaty o błędach zapisu również trafiają do kolejki.
 
-Wątek czeka przez `threading.Event.wait()`, więc `stop()` może go obudzić bez czekania na cały interwał. Przy zamknięciu aplikacji wykonywane są `stop()` i `join()`. Worker pobiera dane przez repozytorium; każde odczytanie SQLite tworzy własne połączenie w wątku, który z niego korzysta.
+Konsument zbiera do 10 przedmiotów i zapisuje je jednym `executemany` w SQLite. Współdzielone połączenie ma `check_same_thread=False`; operacje na nim i zapisy z innych części aplikacji są chronione przez `threading.RLock`. Transakcja rozpoczyna się od `BEGIN IMMEDIATE`, sprawdza aktualny udźwig i zapisuje tylko te przedmioty, które się mieszczą. W razie błędu transakcja jest wycofywana, a komunikat trafia do kolejki logów.
+
+Zatrzymanie korzysta z `threading.Event`: najpierw kończą pracę producenci, następnie worker wysyła konsumentom wartowniki `_STOP`, czeka na ich zakończenie przez `join()` i zamyka połączenie. Dzięki temu kolejka jest opróżniana, a długi interwał producenta nie blokuje zatrzymania.
 
 ## 7. Weryfikacja
 
@@ -92,7 +94,7 @@ python src/tests/test_database.py
 python test_worker.py
 ```
 
-`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start wątku, komunikaty z kolejki, spójność licznika, uwzględnianie udźwigu i zatrzymanie przy długim interwale. Testy korzystają z krótkich interwałów i tymczasowej bazy.
+`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start i szybkie zatrzymanie, przekazywanie łupu kolejką między producentami i konsumentami, spójność liczników oraz paczkowy zapis z walidacją udźwigu. Testy korzystają z krótkich interwałów i tymczasowej bazy.
 
 `test_manager.py` sprawdza polimorficzną moc i limit wagi, zapis i odczyt typów przedmiotów oraz integralność bazy.
 

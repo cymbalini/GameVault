@@ -97,34 +97,37 @@ class GameRepository:
         return self.getInventory().items
 
     def addItem(self, item):
-        inventory = self.getInventory()
-        inventory.add_item(item)
+        with self.storage.write_lock:
+            inventory = self.getInventory()
+            inventory.add_item(item)
 
-        state = self.storage.load(self.active_inventory_id)
-        state["inventory"] = [saved_item.to_dict() for saved_item in inventory.items]
-        self.storage.save(state, inventory_id=self.active_inventory_id)
+            state = self.storage.load(self.active_inventory_id)
+            state["inventory"] = [saved_item.to_dict() for saved_item in inventory.items]
+            self.storage.save(state, inventory_id=self.active_inventory_id)
 
     def getGold(self):
         return self.storage.load(self.active_inventory_id).get("gold", 0)
 
     def addGold(self, amount):
-        state = self.storage.load(self.active_inventory_id)
-        state["gold"] = max(0, state.get("gold", 0) + amount)
-        self.storage.save(state, inventory_id=self.active_inventory_id)
-        return state["gold"]
+        with self.storage.write_lock:
+            state = self.storage.load(self.active_inventory_id)
+            state["gold"] = max(0, state.get("gold", 0) + amount)
+            self.storage.save(state, inventory_id=self.active_inventory_id)
+            return state["gold"]
 
     def sellAllItems(self):
-        items = self.getItems()
-        if not items:
-            return 0, 0, self.getGold()
+        with self.storage.write_lock:
+            items = self.getItems()
+            if not items:
+                return 0, 0, self.getGold()
 
-        total_value = sum(item.calculate_gold_value() for item in items)
+            total_value = sum(item.calculate_gold_value() for item in items)
 
-        state = self.storage.load(self.active_inventory_id)
-        state["inventory"] = []
-        state["gold"] = state.get("gold", 0) + total_value
-        self.storage.save(state, inventory_id=self.active_inventory_id)
-        return len(items), total_value, state["gold"]
+            state = self.storage.load(self.active_inventory_id)
+            state["inventory"] = []
+            state["gold"] = state.get("gold", 0) + total_value
+            self.storage.save(state, inventory_id=self.active_inventory_id)
+            return len(items), total_value, state["gold"]
 
     def getWeight(self):
         return self.getInventory().total_weight_kg

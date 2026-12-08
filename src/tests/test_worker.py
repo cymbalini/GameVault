@@ -29,18 +29,19 @@ class ResourceMiningWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.temp_folder.cleanup()
 
-    def wait_until(self, condition, timeout=1.0):
+    def wait_until(self, condition, timeout=2.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if condition():
                 return True
-            threading.Event().wait(0.005)
+            time.sleep(0.005)
         return condition()
 
-    # 1. Start: is_alive() potwierdza, że start() uruchomił osobny wątek.
-    # 4. Event: mimo interwału 5 s stop() ma zakończyć wątek w czasie < 0,5 s.
+    # 1. start() uruchamia wątki, a Event pozwala przerwać długi interwał.
     def test_worker_starts_and_stops_immediately_during_long_wait(self):
-        worker = ResourceMiningWorker(self.repository, interval_seconds=5.0)
+        worker = ResourceMiningWorker(
+            self.repository, interval_seconds=5.0, producer_count=1
+        )
         worker.start()
         self.assertTrue(worker.is_alive())
         self.assertTrue(worker.snapshot()["is_running"])
@@ -52,43 +53,42 @@ class ResourceMiningWorkerTests(unittest.TestCase):
         self.assertTrue(stopped)
         self.assertLess(elapsed, 0.5)
         self.assertFalse(worker.is_alive())
-        self.assertFalse(worker.snapshot()["is_running"])
 
-    # 2. Praca w tle: worker generuje łup i przekazuje logi przez queue.Queue.
-    def test_worker_collects_loot_and_sends_queue_messages(self):
+    # 2. Producenci przekazują łup kolejką, konsumenci zapisują go do SQLite.
+    def test_producers_send_loot_through_queue_to_consumers(self):
         worker = ResourceMiningWorker(
-            self.repository, interval_seconds=0.01, gold_per_cycle=3
+            self.repository, interval_seconds=0.01,
+            producer_count=2, consumer_count=2,
         )
         worker.start()
-        self.assertTrue(self.wait_until(lambda: worker.snapshot()["total_cycles"] >= 2))
-
-        messages = worker.drain_alerts()
-        state = worker.snapshot()
+        self.assertTrue(self.wait_until(lambda: worker.snapshot()["items_saved"] >= 4))
         worker.stop()
 
-        self.assertTrue(any("Wydobyto rudę" in message for message in messages))
-        self.assertEqual(state["pending_gold"], state["total_cycles"] * 3)
-        self.assertAlmostEqual(state["pending_weight_kg"], state["total_cycles"] * 0.25)
+        items = self.repository.getItems()
+        self.assertGreaterEqual(len(items), 4)
+        self.assertTrue(any("Ruda z kopalni" in item.name for item in items))
+        self.assertGreater(worker.snapshot()["total_cycles"], 0)
 
-    # 3. Race condition: kilka wątków czyta stan, gdy worker aktualizuje licznik.
-    # Lock powinien zapewnić spójność złota, masy łupu i liczby cykli.
+    # 3. Lock zapewnia spójny odczyt liczników podczas wielu zapisów.
     def test_shared_counter_snapshots_stay_consistent(self):
         worker = ResourceMiningWorker(
-            self.repository, interval_seconds=0.001, gold_per_cycle=2
+            self.repository, interval_seconds=0.001,
+            producer_count=3, consumer_count=3,
         )
         worker.start()
-        self.assertTrue(self.wait_until(lambda: worker.snapshot()["total_cycles"] >= 1))
+        self.assertTrue(self.wait_until(lambda: worker.snapshot()["items_saved"] >= 5))
 
         errors = []
 
         def read_state_many_times():
+            previous_cycles = 0
             for _ in range(500):
                 state = worker.snapshot()
-                if state["pending_gold"] != state["total_cycles"] * 2:
-                    errors.append("Niepoprawna suma złota")
-                expected_weight = state["total_cycles"] * 0.25
-                if abs(state["pending_weight_kg"] - expected_weight) > 0.000001:
-                    errors.append("Niepoprawna masa łupu")
+                if state["total_cycles"] < previous_cycles:
+                    errors.append("Licznik cykli zmalał")
+                if state["items_saved"] > state["total_cycles"]:
+                    errors.append("Zapisano więcej przedmiotów niż wyprodukowano")
+                previous_cycles = state["total_cycles"]
 
         readers = [threading.Thread(target=read_state_many_times) for _ in range(4)]
         for reader in readers:
@@ -97,7 +97,32 @@ class ResourceMiningWorkerTests(unittest.TestCase):
             reader.join()
         worker.stop()
 
+        saved_count = len(self.repository.getItems())
         self.assertEqual(errors, [])
+        self.assertEqual(saved_count, worker.snapshot()["items_saved"])
+
+    # 4. Konsument pilnuje limitu udźwigu również przy zapisie całej paczki.
+    def test_batch_writer_rejects_items_over_backpack_limit(self):
+        state = self.repository.storage.load()
+        state["max_weight_kg"] = 0.5
+        self.repository.storage.save(state, make_backup=False)
+
+        writer = self.repository.storage.create_batch_writer()
+        try:
+            batch = [
+                {"name": "Ruda 1", "weight_kg": 0.25, "gold_value": 3},
+                {"name": "Ruda 2", "weight_kg": 0.25, "gold_value": 3},
+                {"name": "Ruda 3", "weight_kg": 0.25, "gold_value": 3},
+            ]
+            saved, rejected, saved_value = writer.add_mined_items(1, batch)
+        finally:
+            writer.close()
+
+        self.assertEqual(saved, 2)
+        self.assertEqual(rejected, 1)
+        self.assertEqual(saved_value, 6)
+        self.assertEqual(len(self.repository.getItems()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

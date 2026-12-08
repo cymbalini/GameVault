@@ -94,7 +94,7 @@ class GameVaultApp:
             case "18":
                 self.show_mining_status()
             case "19":
-                self.collect_mined_gold()
+                self.drain_mining_logs()
             case _:
                 print("Błąd: nieznana opcja. Wybierz wartość od 1 do 19.")
         return True
@@ -286,21 +286,19 @@ class GameVaultApp:
         state = self.mining_worker.snapshot()
         status = "działa" if state["is_running"] else "zatrzymane"
         print(f"Wydobycie: {status}; bohater ID {state['inventory_id']}; "
-              f"zebrane złoto: {state['pending_gold']}; "
-              f"masa łupu: {state['pending_weight_kg']:.2f} kg; "
-              f"cykle: {state['total_cycles']}.")
+              f"zapisane przedmioty: {state['items_saved']}; "
+              f"wartość: {state['gold_value_saved']:.2f}; "
+              f"kolejka: {state['queue_size']}; "
+              f"producenci: {state['producer_count']}; "
+              f"konsumenci: {state['consumer_count']}.")
 
-    def collect_mined_gold(self):
-        state = self.mining_worker.snapshot()
-        if state["inventory_id"] != self.repository.active_inventory_id:
-            print("Przełącz się na bohatera, dla którego działało wydobycie.")
+    def drain_mining_logs(self):
+        messages = self.mining_worker.drain_alerts()
+        if not messages:
+            print("Brak nowych logów kopalni.")
             return
-        amount = self.mining_worker.collect_gold()
-        if amount == 0:
-            print("Brak złota do odebrania.")
-            return
-        total = self.repository.addGold(amount)
-        print(f"Odebrano {amount} złota. Stan bohatera: {total}.")
+        for message in messages:
+            print(f"Kopalnia: {message}")
 
     def select_hero(self):
         heroes = self.repository.getHeroes()
@@ -317,8 +315,6 @@ class GameVaultApp:
         if mining_was_running and not self.mining_worker.stop():
             print("Wątek kopalni jeszcze się zatrzymuje. Spróbuj ponownie.")
             return
-        if self.mining_worker.snapshot()["pending_gold"]:
-            self.collect_mined_gold()
         try:
             hero = self.repository.selectHero(hero_id)
             self.mining_worker.set_inventory_id(hero_id)
@@ -368,5 +364,5 @@ class GameVaultApp:
         print("16. Przenieś przedmiot do innego bohatera")
         print("17. Uruchom / zatrzymaj kopalnię")
         print("18. Pokaż stan wydobycia")
-        print("19. Odbierz wydobyte złoto")
+        print("19. Pokaż oczekujące logi kopalni")
         print("=" * 40)

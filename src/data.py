@@ -3,6 +3,7 @@ import json
 import math
 import shutil
 import sqlite3
+import threading
 from pathlib import Path
 
 
@@ -17,6 +18,10 @@ class SQLiteStorage:
         self.file_path = self._absolute_path(file_path, source_folder)
         self.backup_path = self._absolute_path(backup_path, source_folder)
         self.legacy_json_path = self._absolute_path(legacy_json_path, source_folder)
+        self.write_lock = threading.RLock()
+
+    def create_batch_writer(self):
+        return ThreadSafeBatchWriter(self)
 
     def _absolute_path(self, path, source_folder):
         path = Path(path)
@@ -150,14 +155,15 @@ class SQLiteStorage:
         connection = self._connect()
         try:
             self._create_tables(connection)
-            with connection:
-                cursor = connection.execute(
-                    """INSERT INTO inventories
-                       (character_name, max_weight_kg, gold, gold_hash)
-                       VALUES (?, ?, ?, ?)""",
-                    (character_name, max_weight_kg, 0, self._gold_hash(0))
-                )
-                return cursor.lastrowid
+            with self.write_lock:
+                with connection:
+                    cursor = connection.execute(
+                        """INSERT INTO inventories
+                           (character_name, max_weight_kg, gold, gold_hash)
+                           VALUES (?, ?, ?, ?)""",
+                        (character_name, max_weight_kg, 0, self._gold_hash(0))
+                    )
+                    return cursor.lastrowid
         finally:
             connection.close()
 
@@ -240,19 +246,20 @@ class SQLiteStorage:
 
     def save(self, state, make_backup=True, inventory_id=1):
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
-        if make_backup and self.file_path.exists():
-            self.backup_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.write_lock:
+            if make_backup and self.file_path.exists():
+                self.backup_path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(self.file_path, self.backup_path)
+                except OSError:
+                    print("Nie udało się utworzyć kopii bazy SQLite.")
+            connection = self._connect()
             try:
-                shutil.copy2(self.file_path, self.backup_path)
-            except OSError:
-                print("Nie udało się utworzyć kopii bazy SQLite.")
-        connection = self._connect()
-        try:
-            self._create_tables(connection)
-            with connection:
-                self._write_state(connection, state, inventory_id)
-        finally:
-            connection.close()
+                self._create_tables(connection)
+                with connection:
+                    self._write_state(connection, state, inventory_id)
+            finally:
+                connection.close()
 
     def get_inventory_statistics(self, inventory_id=1, min_total_gold=0):
         """Zwraca statystyki ekwipunku pogrupowane według rzadkości."""
@@ -348,33 +355,34 @@ class SQLiteStorage:
 
         connection = self._connect()
         try:
-            with connection:
-                item = connection.execute(
-                    """SELECT weight_kg FROM inventory_items
-                       WHERE item_id = ? AND inventory_id = ?""",
-                    (item_id, source_inventory_id)
-                ).fetchone()
-                target = connection.execute(
-                    "SELECT max_weight_kg FROM inventories WHERE inventory_id = ?",
-                    (target_inventory_id,)
-                ).fetchone()
-                if item is None:
-                    raise ValueError("Nie znaleziono przedmiotu w aktywnym ekwipunku.")
-                if target is None:
-                    raise ValueError("Nie znaleziono bohatera docelowego.")
+            with self.write_lock:
+                with connection:
+                    item = connection.execute(
+                        """SELECT weight_kg FROM inventory_items
+                           WHERE item_id = ? AND inventory_id = ?""",
+                        (item_id, source_inventory_id)
+                    ).fetchone()
+                    target = connection.execute(
+                        "SELECT max_weight_kg FROM inventories WHERE inventory_id = ?",
+                        (target_inventory_id,)
+                    ).fetchone()
+                    if item is None:
+                        raise ValueError("Nie znaleziono przedmiotu w aktywnym ekwipunku.")
+                    if target is None:
+                        raise ValueError("Nie znaleziono bohatera docelowego.")
 
-                connection.execute(
-                    """UPDATE inventory_items SET inventory_id = ?
-                       WHERE item_id = ? AND inventory_id = ?""",
-                    (target_inventory_id, item_id, source_inventory_id)
-                )
-                target_weight = connection.execute(
-                    """SELECT COALESCE(SUM(weight_kg), 0.0)
-                       FROM inventory_items WHERE inventory_id = ?""",
-                    (target_inventory_id,)
-                ).fetchone()[0]
-                if target_weight > target["max_weight_kg"]:
-                    raise ValueError("Przedmiot przekroczyłby udźwig bohatera docelowego.")
+                    connection.execute(
+                        """UPDATE inventory_items SET inventory_id = ?
+                           WHERE item_id = ? AND inventory_id = ?""",
+                        (target_inventory_id, item_id, source_inventory_id)
+                    )
+                    target_weight = connection.execute(
+                        """SELECT COALESCE(SUM(weight_kg), 0.0)
+                           FROM inventory_items WHERE inventory_id = ?""",
+                        (target_inventory_id,)
+                    ).fetchone()[0]
+                    if target_weight > target["max_weight_kg"]:
+                        raise ValueError("Przedmiot przekroczyłby udźwig bohatera docelowego.")
         finally:
             connection.close()
 
@@ -419,3 +427,76 @@ class SQLiteStorage:
             except OSError:
                 print("Nie udało się przywrócić kopii bazy SQLite.")
         return self.load()
+
+
+class ThreadSafeBatchWriter:
+    """Współdzielone połączenie SQLite do paczkowego zapisu łupu z wątków."""
+
+    def __init__(self, storage):
+        self.storage = storage
+        self._lock = storage.write_lock
+        self._connection = sqlite3.connect(
+            storage.file_path, timeout=5, check_same_thread=False
+        )
+        self._connection.row_factory = sqlite3.Row
+        self._connection.execute("PRAGMA foreign_keys = ON")
+        self._connection.execute("PRAGMA busy_timeout = 5000")
+        storage._create_tables(self._connection)
+        self._connection.commit()
+
+    def add_mined_items(self, inventory_id, items):
+        """Zapisuje to, co mieści się w plecaku, w jednej transakcji."""
+        with self._lock:
+            try:
+                self._connection.execute("BEGIN IMMEDIATE")
+                hero = self._connection.execute(
+                    "SELECT max_weight_kg FROM inventories WHERE inventory_id = ?",
+                    (inventory_id,)
+                ).fetchone()
+                if hero is None:
+                    raise ValueError("Nie znaleziono bohatera dla pracownika kopalni.")
+
+                current_weight = self._connection.execute(
+                    """SELECT COALESCE(SUM(weight_kg), 0.0)
+                       FROM inventory_items WHERE inventory_id = ?""",
+                    (inventory_id,)
+                ).fetchone()[0]
+                next_id = self._connection.execute(
+                    "SELECT COALESCE(MAX(item_id), -1) + 1 FROM inventory_items"
+                ).fetchone()[0]
+
+                rows = []
+                rejected = 0
+                saved_value = 0.0
+                for item in items:
+                    if current_weight + item["weight_kg"] > hero["max_weight_kg"]:
+                        rejected += 1
+                        continue
+                    rows.append((
+                        next_id, inventory_id, "other", item["name"],
+                        item["weight_kg"], item["gold_value"], "Common", 1,
+                        None, None, None, None, None, None, None,
+                    ))
+                    next_id += 1
+                    current_weight += item["weight_kg"]
+                    saved_value += item["gold_value"]
+
+                if rows:
+                    self._connection.executemany(
+                        """INSERT INTO inventory_items
+                           (item_id, inventory_id, item_type, name, weight_kg,
+                            gold_value, rarity, quantity, base_damage, hit_multiplier,
+                            durability_percent, defense_class, equipment_slot,
+                            magic_resistance, healing_power)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        rows
+                    )
+                self._connection.commit()
+                return len(rows), rejected, saved_value
+            except Exception:
+                self._connection.rollback()
+                raise
+
+    def close(self):
+        with self._lock:
+            self._connection.close()
