@@ -98,6 +98,13 @@ class GameRepository:
 
     def addItem(self, item):
         with self.storage.write_lock:
+            next_item_id = self.storage.get_next_item_id()
+            if item.item_id < next_item_id:
+                # Kopalnia mogła wykorzystać ID, które menu pobrało wcześniej.
+                item_data = item.to_dict()
+                item_data["item_id"] = next_item_id
+                item = Item.from_dict(item_data)
+
             inventory = self.getInventory()
             inventory.add_item(item)
 

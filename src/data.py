@@ -20,9 +20,6 @@ class SQLiteStorage:
         self.legacy_json_path = self._absolute_path(legacy_json_path, source_folder)
         self.write_lock = threading.RLock()
 
-    def create_batch_writer(self):
-        return ThreadSafeBatchWriter(self)
-
     def _absolute_path(self, path, source_folder):
         path = Path(path)
         return path if path.is_absolute() else source_folder / path
@@ -40,7 +37,9 @@ class SQLiteStorage:
     def _connect(self):
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
         # Każda metoda tworzy i zamyka własne połączenie w swoim wątku.
-        connection = sqlite3.connect(self.file_path, timeout=5)
+        connection = sqlite3.connect(
+            self.file_path, timeout=5.0, check_same_thread=True
+        )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
@@ -427,76 +426,3 @@ class SQLiteStorage:
             except OSError:
                 print("Nie udało się przywrócić kopii bazy SQLite.")
         return self.load()
-
-
-class ThreadSafeBatchWriter:
-    """Współdzielone połączenie SQLite do paczkowego zapisu łupu z wątków."""
-
-    def __init__(self, storage):
-        self.storage = storage
-        self._lock = storage.write_lock
-        self._connection = sqlite3.connect(
-            storage.file_path, timeout=5, check_same_thread=False
-        )
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA foreign_keys = ON")
-        self._connection.execute("PRAGMA busy_timeout = 5000")
-        storage._create_tables(self._connection)
-        self._connection.commit()
-
-    def add_mined_items(self, inventory_id, items):
-        """Zapisuje to, co mieści się w plecaku, w jednej transakcji."""
-        with self._lock:
-            try:
-                self._connection.execute("BEGIN IMMEDIATE")
-                hero = self._connection.execute(
-                    "SELECT max_weight_kg FROM inventories WHERE inventory_id = ?",
-                    (inventory_id,)
-                ).fetchone()
-                if hero is None:
-                    raise ValueError("Nie znaleziono bohatera dla pracownika kopalni.")
-
-                current_weight = self._connection.execute(
-                    """SELECT COALESCE(SUM(weight_kg), 0.0)
-                       FROM inventory_items WHERE inventory_id = ?""",
-                    (inventory_id,)
-                ).fetchone()[0]
-                next_id = self._connection.execute(
-                    "SELECT COALESCE(MAX(item_id), -1) + 1 FROM inventory_items"
-                ).fetchone()[0]
-
-                rows = []
-                rejected = 0
-                saved_value = 0.0
-                for item in items:
-                    if current_weight + item["weight_kg"] > hero["max_weight_kg"]:
-                        rejected += 1
-                        continue
-                    rows.append((
-                        next_id, inventory_id, "other", item["name"],
-                        item["weight_kg"], item["gold_value"], "Common", 1,
-                        None, None, None, None, None, None, None,
-                    ))
-                    next_id += 1
-                    current_weight += item["weight_kg"]
-                    saved_value += item["gold_value"]
-
-                if rows:
-                    self._connection.executemany(
-                        """INSERT INTO inventory_items
-                           (item_id, inventory_id, item_type, name, weight_kg,
-                            gold_value, rarity, quantity, base_damage, hit_multiplier,
-                            durability_percent, defense_class, equipment_slot,
-                            magic_resistance, healing_power)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        rows
-                    )
-                self._connection.commit()
-                return len(rows), rejected, saved_value
-            except Exception:
-                self._connection.rollback()
-                raise
-
-    def close(self):
-        with self._lock:
-            self._connection.close()

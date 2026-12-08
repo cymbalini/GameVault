@@ -1,4 +1,4 @@
-# Sprawozdanie z Zadania 4 – GameVault i SQLite
+# Sprawozdanie z Zadań 4 i 5 – GameVault
 
 **Przedmiot:** Programowanie w języku Python (`IwIK-S1`)  
 **Temat:** Relacyjna baza danych SQLite  
@@ -14,6 +14,8 @@ Celem było zastąpienie plikowego zapisu stanu gry relacyjną bazą SQLite. Ekw
 ## 2. Struktura programu
 
 * `src/data.py` – klasa `SQLiteStorage`: tworzenie tabel, odczyt, zapis transakcyjny, kopia bazy oraz jednorazowa migracja starego JSON.
+* `src/pipeline.py` – ograniczony potok producentów łupu i dedykowany wątek `InventoryKeeper` zapisujący paczki do SQLite.
+* `src/worker.py` – `ResourceMiningWorker`, czyli prosty interfejs kopalni dla menu aplikacji.
 * `src/repository.py` – `GameRepository`, który mapuje rekordy bazy na agregat ekwipunku.
 * `src/models/` – klasy domenowe `Item`, `Weapon`, `Armor`, `Potion`, `MiscItem` i `HeroInventoryManager`.
 * `src/CsvExporter.py` – eksport ekwipunku do CSV.
@@ -21,6 +23,7 @@ Celem było zastąpienie plikowego zapisu stanu gry relacyjną bazą SQLite. Ekw
 * `src/tests/test_database.py` – autotesty schematu, relacji, repozytorium i migracji SQLite.
 * `src/tests/test_manager.py` – testy menedżera oraz persystencji SQLite.
 * `src/tests/test_models.py` – testy modeli i serializacji.
+* `src/tests/test_pipeline.py` – testy bilansu potoku, błędnego elementu, pełnej kolejki i wygaszenia wątków.
 
 Baza znajduje się w `src/data/gamevault.db`, a kopia zapasowa w `src/data/backup/gamevault.db.bak`. Przy pierwszym uruchomieniu aplikacja przenosi istniejący `src/data/inventory.json` do bazy tylko wtedy, gdy baza nie zawiera jeszcze ekwipunku. JSON jest archiwizowany jako `inventory.json.bak`. Starszy schemat SQLite `game_state`/`items` także jest przenoszony do nowych tabel.
 
@@ -75,13 +78,13 @@ HAVING COALESCE(SUM(inventory_items.gold_value), 0.0) >= ?
 
 Opcja 16 atomowo przenosi przedmiot między bohaterami. Transfer najpierw zmienia przypisanie w otwartej transakcji, a następnie sprawdza limit plecaka. Jeśli limit zostałby przekroczony, metoda zgłasza `ValueError`, a blok `with connection:` wycofuje zmianę.
 
-## 6. Wątki producentów i konsumentów
+## 6. Zadanie 5 – potok producentów i konsumenta
 
-`ResourceMiningWorker` jest przygotowany na większe obciążenie w kolejnych wymaganiach. Kilku producentów tworzy łup, a kilku konsumentów odbiera go z ograniczonej kolejki `queue.Queue(maxsize=100)`. Ograniczony rozmiar kolejki zapobiega nieograniczonemu gromadzeniu danych, a komunikaty o błędach zapisu również trafiają do kolejki.
+`InventoryPipeline` w `src/pipeline.py` uruchamia dwie kopalnie jako producentów: jedną rudę złota, a drugą zioła. Przekazują przedmioty przez ograniczoną kolejkę `Queue(maxsize=100)`. Gdy bufor jest pełny, `queue.Full` nie zatrzymuje CLI: odrzucony element jest zgłaszany w alertach. Wątek `InventoryKeeper` jest jedynym konsumentem i jednocześnie dedykowanym wątkiem zapisującym.
 
-Konsument zbiera do 10 przedmiotów i zapisuje je jednym `executemany` w SQLite. Współdzielone połączenie ma `check_same_thread=False`; operacje na nim i zapisy z innych części aplikacji są chronione przez `threading.RLock`. Transakcja rozpoczyna się od `BEGIN IMMEDIATE`, sprawdza aktualny udźwig i zapisuje tylko te przedmioty, które się mieszczą. W razie błędu transakcja jest wycofywana, a komunikat trafia do kolejki logów.
+Połączenie SQLite jest tworzone wewnątrz `InventoryKeeper`, ma `timeout=5.0` i nie jest współdzielone między wątkami. Dziennik działa w trybie WAL. Wątek zbiera do 10 elementów albo czeka na chwilę ciszy w kolejce, sprawdza format danych, rzadkość i udźwig plecaka, a następnie zapisuje wiersze przez `executemany` w jednej transakcji `with connection:`. `threading.RLock` koordynuje zapis z pozostałymi operacjami bazy w aplikacji.
 
-Zatrzymanie korzysta z `threading.Event`: najpierw kończą pracę producenci, następnie worker wysyła konsumentom wartowniki `_STOP`, czeka na ich zakończenie przez `join()` i zamyka połączenie. Dzięki temu kolejka jest opróżniana, a długi interwał producenta nie blokuje zatrzymania.
+Obsługa pojedynczego elementu jest chroniona przez `try/except Exception`; błędna rzadkość lub przekroczony udźwig zwiększają licznik błędów pod `threading.Lock` i dodają czytelny alert. `task_done()` jest wywoływane dla każdego elementu, również wartownika. Przy zamykaniu najpierw zatrzymują się producenci, potem `_STOP` trafia za zaakceptowane elementy. `Queue.join()` czeka na opróżnienie bufora, a `join()` kończy wątek zapisujący.
 
 ## 7. Weryfikacja
 
@@ -92,9 +95,10 @@ python src/tests/test_manager.py
 python src/tests/test_models.py
 python src/tests/test_database.py
 python test_worker.py
+python test_pipeline.py
 ```
 
-`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start i szybkie zatrzymanie, przekazywanie łupu kolejką między producentami i konsumentami, spójność liczników oraz paczkowy zapis z walidacją udźwigu. Testy korzystają z krótkich interwałów i tymczasowej bazy.
+`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start i szybkie zatrzymanie workera, przekazywanie łupu przez kolejkę, spójność liczników oraz udźwig. `test_pipeline.py` sprawdza bilans wyprodukowanych i zapisanych przedmiotów, odrzucenie nieznanej rzadkości, obsługę pełnej kolejki oraz zakończenie wszystkich wątków. Testy korzystają z krótkich interwałów i tymczasowej bazy.
 
 `test_manager.py` sprawdza polimorficzną moc i limit wagi, zapis i odczyt typów przedmiotów oraz integralność bazy.
 

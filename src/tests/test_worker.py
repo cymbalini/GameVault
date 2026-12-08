@@ -54,11 +54,11 @@ class ResourceMiningWorkerTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5)
         self.assertFalse(worker.is_alive())
 
-    # 2. Producenci przekazują łup kolejką, konsumenci zapisują go do SQLite.
+    # 2. Dwóch producentów przekazuje łup przez kolejkę do InventoryKeeper.
     def test_producers_send_loot_through_queue_to_consumers(self):
         worker = ResourceMiningWorker(
             self.repository, interval_seconds=0.01,
-            producer_count=2, consumer_count=2,
+            producer_count=2,
         )
         worker.start()
         self.assertTrue(self.wait_until(lambda: worker.snapshot()["items_saved"] >= 4))
@@ -66,14 +66,14 @@ class ResourceMiningWorkerTests(unittest.TestCase):
 
         items = self.repository.getItems()
         self.assertGreaterEqual(len(items), 4)
-        self.assertTrue(any("Ruda z kopalni" in item.name for item in items))
+        self.assertTrue(any("Ruda złota" in item.name for item in items))
         self.assertGreater(worker.snapshot()["total_cycles"], 0)
 
     # 3. Lock zapewnia spójny odczyt liczników podczas wielu zapisów.
     def test_shared_counter_snapshots_stay_consistent(self):
         worker = ResourceMiningWorker(
             self.repository, interval_seconds=0.001,
-            producer_count=3, consumer_count=3,
+            producer_count=3,
         )
         worker.start()
         self.assertTrue(self.wait_until(lambda: worker.snapshot()["items_saved"] >= 5))
@@ -107,20 +107,21 @@ class ResourceMiningWorkerTests(unittest.TestCase):
         state["max_weight_kg"] = 0.5
         self.repository.storage.save(state, make_backup=False)
 
-        writer = self.repository.storage.create_batch_writer()
-        try:
-            batch = [
-                {"name": "Ruda 1", "weight_kg": 0.25, "gold_value": 3},
-                {"name": "Ruda 2", "weight_kg": 0.25, "gold_value": 3},
-                {"name": "Ruda 3", "weight_kg": 0.25, "gold_value": 3},
-            ]
-            saved, rejected, saved_value = writer.add_mined_items(1, batch)
-        finally:
-            writer.close()
+        worker = ResourceMiningWorker(self.repository, producer_count=0)
+        worker.start()
+        for number in range(3):
+            accepted = worker.submit({
+                "name": f"Ruda {number + 1}",
+                "weight_kg": 0.25,
+                "gold_value": 3,
+                "rarity": "Common",
+            })
+            self.assertTrue(accepted)
+        worker.stop()
 
-        self.assertEqual(saved, 2)
-        self.assertEqual(rejected, 1)
-        self.assertEqual(saved_value, 6)
+        state = worker.snapshot()
+        self.assertEqual(state["items_saved"], 2)
+        self.assertEqual(state["rejected"], 1)
         self.assertEqual(len(self.repository.getItems()), 2)
 
 
