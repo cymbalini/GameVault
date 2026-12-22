@@ -75,6 +75,10 @@ class SQLiteStorage:
                 FOREIGN KEY (inventory_id) REFERENCES inventories(inventory_id) ON DELETE CASCADE
             )
         """)
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_inventory_items_inventory_id "
+            "ON inventory_items(inventory_id)"
+        )
 
     def load(self, inventory_id=1):
         connection = self._connect()

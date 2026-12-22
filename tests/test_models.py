@@ -1,7 +1,4 @@
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import pytest
 
 from src.models import Item, Inventory, MiscItem, Weapon, Armor, Potion
 
@@ -12,15 +9,12 @@ def test_valid_objects():
     inventory.add_item(item)
 
     assert item.item_id == 1
-    assert inventory.total_weight_kg == 2.5
+    assert inventory.total_weight_kg == pytest.approx(2.5)
 
 
 def test_invalid_rarity_is_rejected():
-    try:
+    with pytest.raises(ValueError, match="Rzadkość"):
         MiscItem(2, "potka", 0.2, 5, "Uncommon")
-    except ValueError:
-        return
-    assert False, "przedmiot powinien odrzucać rzadkość spoza danego zestawu"
 
 
 def test_items_can_be_sorted():
@@ -51,9 +45,9 @@ def test_subclasses_use_their_own_value_calculation():
     armor = Armor(2, "zbroja", 5, 10, "Epic", 10)
     potion = Potion(3, "mikstura", 0.2, 5, "Common", 40)
 
-    assert weapon.calculate_gold_value() == 50
-    assert armor.calculate_gold_value() == 25
-    assert potion.calculate_gold_value() == 45
+    assert weapon.calculate_gold_value() == pytest.approx(50)
+    assert armor.calculate_gold_value() == pytest.approx(25)
+    assert potion.calculate_gold_value() == pytest.approx(45)
 
     items = [weapon, armor, potion]
     items.sort()
@@ -61,12 +55,3 @@ def test_subclasses_use_their_own_value_calculation():
 
     restored = Item.from_dict(weapon.to_dict())
     assert restored == weapon
-
-
-if __name__ == "__main__":
-    test_valid_objects()
-    test_invalid_rarity_is_rejected()
-    test_items_can_be_sorted()
-    test_inventory_round_trip()
-    test_subclasses_use_their_own_value_calculation()
-    print("Test Przeszedl pomyslnie")
