@@ -13,6 +13,8 @@ SQLite jest częścią biblioteki standardowej Pythona. Nie trzeba instalować o
 ## Funkcje
 
 - Bohaterowie mają osobne ekwipunki, limity udźwigu i złoto.
+- Opcja 20 w menu pozwala wykonać recepturę: 2 zioła tworzą miksturę, a 3 rudy złota tworzą sztylet.
+- Crafting zużywa wymagane składniki, sprawdza udźwig i zapisuje wynik w SQLite.
 - Można wyszukiwać przedmioty oraz generować raporty SQL.
 - Transfer między bohaterami odbywa się w transakcji; przekroczenie udźwigu wycofuje zmianę.
 - Monitor w tle co 5 sekund sprawdza plecaki i kolejkuje ostrzeżenia po osiągnięciu 80% udźwigu.
@@ -29,10 +31,27 @@ Komunikaty workerów trafiają do kolejki i są wyświetlane po powrocie do menu
 
 ## Testy
 
+Testy pytest znajdują się w `tests/`. Wspólne fikstury są w `tests/conftest.py`.
+Zainstaluj narzędzie i uruchom cały zestaw:
+
 ```text
-python src/tests/test_database.py
-python src/tests/test_manager.py
-python src/tests/test_models.py
-python test_worker.py
-python test_pipeline.py
+python -m pip install -r requirements-dev.txt
+python -m pytest -v
+```
+
+Możesz uruchomić wybrany plik lub przypadek:
+
+```text
+python -m pytest -v tests/test_gamevault.py
+python -m pytest -v -k pipeline
+```
+
+## Profilowanie
+
+Skrypt `profile_gamevault.py` tworzy tymczasową bazę z przykładowymi danymi,
+mierzy raporty i wyszukiwanie przez `time.perf_counter()`, a następnie pokazuje
+najdłuższe operacje z `cProfile` i `pstats`. Plik bazy jest usuwany po zakończeniu.
+
+```text
+python profile_gamevault.py
 ```

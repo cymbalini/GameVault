@@ -1,4 +1,4 @@
-# Sprawozdanie z Zadań 4 i 5 – GameVault
+# Sprawozdanie z Zadań 5 i 6 – GameVault
 
 **Przedmiot:** Programowanie w języku Python (`IwIK-S1`)  
 **Temat:** Relacyjna baza danych SQLite  
@@ -20,10 +20,13 @@ Celem było zastąpienie plikowego zapisu stanu gry relacyjną bazą SQLite. Ekw
 * `src/models/` – klasy domenowe `Item`, `Weapon`, `Armor`, `Potion`, `MiscItem` i `HeroInventoryManager`.
 * `src/CsvExporter.py` – eksport ekwipunku do CSV.
 * `src/services.py` i `src/validators.py` – menu CLI i walidacja danych.
-* `src/tests/test_database.py` – autotesty schematu, relacji, repozytorium i migracji SQLite.
-* `src/tests/test_manager.py` – testy menedżera oraz persystencji SQLite.
-* `src/tests/test_models.py` – testy modeli i serializacji.
-* `src/tests/test_pipeline.py` – testy bilansu potoku, błędnego elementu, pełnej kolejki i wygaszenia wątków.
+* `tests/conftest.py` – wspólne fikstury z izolowaną bazą `tmp_path` oraz zamykaniem połączenia.
+* `tests/test_database.py` – testy schematu, relacji, repozytorium i migracji SQLite.
+* `tests/test_manager.py` i `tests/test_models.py` – testy logiki domenowej, walidacji i serializacji.
+* `tests/test_worker.py` i `tests/test_pipeline.py` – testy współbieżności, kolejki i bezpiecznego zamykania.
+* `tests/test_gamevault.py` – testy udźwigu, receptur craftingu, rzadkości i izolacji generatora łupu.
+* `src/crafting.py` – prosta reguła receptury zużywającej składniki i tworzącej nowy ekwipunek.
+* Opcja 20 w menu pokazuje receptury, dostępne składniki i zapisuje wytworzony przedmiot.
 
 Baza znajduje się w `src/data/gamevault.db`, a kopia zapasowa w `src/data/backup/gamevault.db.bak`. Przy pierwszym uruchomieniu aplikacja przenosi istniejący `src/data/inventory.json` do bazy tylko wtedy, gdy baza nie zawiera jeszcze ekwipunku. JSON jest archiwizowany jako `inventory.json.bak`. Starszy schemat SQLite `game_state`/`items` także jest przenoszony do nowych tabel.
 
@@ -86,20 +89,22 @@ Połączenie SQLite jest tworzone wewnątrz `InventoryKeeper`, ma `timeout=5.0` 
 
 Obsługa pojedynczego elementu jest chroniona przez `try/except Exception`; błędna rzadkość lub przekroczony udźwig zwiększają licznik błędów pod `threading.Lock` i dodają czytelny alert. `task_done()` jest wywoływane dla każdego elementu, również wartownika. Przy zamykaniu najpierw zatrzymują się producenci, potem `_STOP` trafia za zaakceptowane elementy. `Queue.join()` czeka na opróżnienie bufora, a `join()` kończy wątek zapisujący.
 
-## 7. Weryfikacja
+## 7. Testy pytest
 
-Testy uruchamia się z katalogu głównego projektu:
+Testy uruchamia się z katalogu głównego projektu. `pytest.ini` wskazuje katalog `tests/` i ścieżki importów.
 
 ```text
-python src/tests/test_manager.py
-python src/tests/test_models.py
-python src/tests/test_database.py
-python test_worker.py
-python test_pipeline.py
+python -m pytest -v
 ```
 
-`test_database.py` sprawdza klucze, migrację, bezpieczeństwo, filtry, raporty i rollback transferu. `test_worker.py` sprawdza start i szybkie zatrzymanie workera, przekazywanie łupu przez kolejkę, spójność liczników oraz udźwig. `test_pipeline.py` sprawdza bilans wyprodukowanych i zapisanych przedmiotów, odrzucenie nieznanej rzadkości, obsługę pełnej kolejki oraz zakończenie wszystkich wątków. Testy korzystają z krótkich interwałów i tymczasowej bazy.
+Testy są od siebie niezależne. `conftest.py` przygotowuje nową bazę w `tmp_path`, a fikstura `database_connection` zamyka połączenie w bloku `finally` po `yield`. Testy domenowe sprawdzają wagi i receptury na wielu zestawach danych, a `pytest.raises` weryfikuje błędne dane i przekroczenie limitu. `monkeypatch` ustawia przewidywalny wynik losowania łupu.
 
-`test_manager.py` sprawdza polimorficzną moc i limit wagi, zapis i odczyt typów przedmiotów oraz integralność bazy.
+## Przygotowanie do profilowania
 
-`test_models.py` sprawdza walidację przedmiotów, sortowanie, dziedziczenie i odtworzenie ekwipunku z serializacji.
+Skrypt `profile_gamevault.py` buduje tymczasową bazę z przykładowymi danymi i powtarza raport bohaterów oraz wyszukiwanie. `time.perf_counter()` mierzy łączny czas, a `cProfile` i `pstats` pokazują funkcje zajmujące najwięcej czasu. W schemacie dodano indeks `inventory_items(inventory_id)`, używany przy raportach, wyszukiwaniu i łączeniu tabel. Profilowanie nie korzysta z właściwego pliku zapisu.
+
+Uruchomienie:
+
+```text
+python profile_gamevault.py
+```

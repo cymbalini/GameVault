@@ -1,5 +1,6 @@
 import math
 import queue
+import random
 import sqlite3
 import threading
 
@@ -139,10 +140,10 @@ class InventoryPipeline:
                 return messages
 
     def _produce(self, producer_number):
-        mine_name, rarity = self.MINES[producer_number % len(self.MINES)]
         while not self._stop_event.wait(self.interval_seconds):
+            mine_name, rarity = random.choice(self.MINES)
             item = {
-                "name": f"{mine_name} {producer_number + 1}",
+                "name": mine_name,
                 "weight_kg": self.loot_weight_kg,
                 "gold_value": self.gold_per_cycle,
                 "rarity": rarity,

@@ -1,4 +1,5 @@
 from data import SQLiteStorage
+from src.crafting import CraftingRecipe
 from src.models import HeroInventoryManager, Item
 
 
@@ -111,6 +112,23 @@ class GameRepository:
             state = self.storage.load(self.active_inventory_id)
             state["inventory"] = [saved_item.to_dict() for saved_item in inventory.items]
             self.storage.save(state, inventory_id=self.active_inventory_id)
+
+    def craft(self, recipe):
+        """Wykonuje recepturę i zapisuje nowy ekwipunek w jednej sekcji krytycznej."""
+        with self.storage.write_lock:
+            inventory = self.getInventory()
+            result_data = recipe.result.to_dict()
+            result_data["item_id"] = self.storage.get_next_item_id()
+            result = Item.from_dict(result_data)
+            current_recipe = CraftingRecipe(recipe.ingredients, result)
+            crafted_inventory = current_recipe.craft(inventory)
+
+            state = self.storage.load(self.active_inventory_id)
+            state["inventory"] = [
+                item.to_dict() for item in crafted_inventory.items
+            ]
+            self.storage.save(state, inventory_id=self.active_inventory_id)
+            return result
 
     def getGold(self):
         return self.storage.load(self.active_inventory_id).get("gold", 0)

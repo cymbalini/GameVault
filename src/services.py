@@ -1,5 +1,6 @@
 import queue
 from CsvExporter import CsvExporter
+from src.crafting import CraftingRecipe
 from src.models import Weapon, Armor, Potion, MiscItem
 from monitor import InventoryMonitor
 from repository import GameRepository
@@ -25,7 +26,7 @@ class GameVaultApp:
             running = True
             while running:
                 self.show_monitor_messages()
-                choice = self.validator.getNonEmptyString("Wybierz opcję [1-19]: ")
+                choice = self.validator.getNonEmptyString("Wybierz opcję [1-20]: ")
                 self.show_monitor_messages()
                 running = self.handle_choice(choice)
                 self.show_monitor_messages()
@@ -95,9 +96,47 @@ class GameVaultApp:
                 self.show_mining_status()
             case "19":
                 self.drain_mining_logs()
+            case "20":
+                self.craft_item()
             case _:
-                print("Błąd: nieznana opcja. Wybierz wartość od 1 do 19.")
+                print("Błąd: nieznana opcja. Wybierz wartość od 1 do 20.")
         return True
+
+    def craft_item(self):
+        recipes = [
+            CraftingRecipe(
+                {"Zioła lecznicze": 2},
+                Potion(-1, "Mikstura lecznicza", 0.2, 18, "Rare", 25),
+            ),
+            CraftingRecipe(
+                {"Ruda złota": 3},
+                Weapon(-1, "Złoty sztylet", 0.8, 35, "Rare", 7),
+            ),
+        ]
+
+        inventory = self.repository.getInventory()
+        print("\nDOSTĘPNE RECEPTURY")
+        for number, recipe in enumerate(recipes, start=1):
+            ingredients = ", ".join(
+                f"{amount} x {name}"
+                for name, amount in recipe.ingredients.items()
+            )
+            status = "można wykonać" if recipe.can_craft(inventory) else "brak składników"
+            print(
+                f"{number}. {recipe.result.name} <- {ingredients} "
+                f"({status})"
+            )
+
+        choice = self.validator.getInt(
+            "Wybierz numer receptury: ", min_value=1, max_value=len(recipes)
+        )
+        recipe = recipes[choice - 1]
+        try:
+            crafted_item = self.repository.craft(recipe)
+            print(f"Wykonano: {crafted_item.name}.")
+        except ValueError as error:
+            print(f"Nie można wykonać receptury: {error}")
+
     def show_inventory(self, items=None):
         if items is None:
             items = self.repository.getItems()
@@ -365,4 +404,5 @@ class GameVaultApp:
         print("17. Uruchom / zatrzymaj kopalnię")
         print("18. Pokaż stan wydobycia")
         print("19. Pokaż oczekujące logi kopalni")
+        print("20. Wykonaj recepturę craftingu")
         print("=" * 40)

@@ -5,6 +5,7 @@ import pytest
 from crafting import CraftingRecipe
 from pipeline import InventoryPipeline
 from src.models import HeroInventoryManager, MiscItem
+from services import GameVaultApp
 from worker import ResourceMiningWorker
 
 
@@ -56,6 +57,43 @@ def test_recipe_checks_required_ingredients(owned_count, expected):
     assert recipe.can_craft(inventory) is expected
 
 
+@pytest.mark.parametrize(
+    "names, expected",
+    [
+        (["Ruda złota 1", "Ruda złota 1", "Ruda złota 2"], True),
+        (["Ruda złota 1", "Ruda złota 2"], False),
+        (["Ruda złota premium"] * 3, False),
+    ],
+    ids=["three-numbered-ores", "only-two-ores", "not-a-producer-number"],
+)
+def test_recipe_counts_numbered_mining_loot(names, expected):
+    inventory = HeroInventoryManager(10)
+    for number, name in enumerate(names):
+        inventory.add_item(MiscItem(number, name, 0.1, 1, "Common"))
+    recipe = CraftingRecipe(
+        {"Ruda złota": 3}, MiscItem(10, "Sztabka złota", 0.5, 15, "Rare")
+    )
+
+    assert recipe.can_craft(inventory) is expected
+
+
+def test_crafting_consumes_numbered_ores_but_keeps_other_names():
+    inventory = HeroInventoryManager(10)
+    inventory.add_item(MiscItem(1, "Ruda złota 1", 0.1, 1, "Common"))
+    inventory.add_item(MiscItem(2, "Ruda złota 2", 0.1, 1, "Common"))
+    inventory.add_item(MiscItem(3, "Ruda złota 1", 0.1, 1, "Common"))
+    inventory.add_item(MiscItem(4, "Ruda złota premium", 0.1, 1, "Common"))
+    recipe = CraftingRecipe(
+        {"Ruda złota": 3}, MiscItem(5, "Sztabka złota", 0.5, 15, "Rare")
+    )
+
+    crafted_inventory = recipe.craft(inventory)
+
+    assert [item.name for item in crafted_inventory.items] == [
+        "Ruda złota premium", "Sztabka złota"
+    ]
+
+
 def test_crafting_consumes_ingredients_without_changing_original_inventory():
     inventory = HeroInventoryManager(10)
     inventory.add_item(MiscItem(1, "Drewno", 0.5, 1, "Common"))
@@ -91,6 +129,49 @@ def test_crafting_checks_weight_limit_for_result():
 
     with pytest.raises(ValueError, match="udźwig"):
         recipe.craft(inventory)
+
+
+def test_repository_crafting_saves_result_and_consumes_ingredients(repository):
+    repository.addItem(MiscItem(0, "Zioła lecznicze", 0.1, 1, "Common"))
+    repository.addItem(
+        MiscItem(repository.getNextItemId(), "Zioła lecznicze", 0.1, 1, "Common")
+    )
+    recipe = CraftingRecipe(
+        {"Zioła lecznicze": 2},
+        MiscItem(-1, "Mikstura lecznicza", 0.2, 18, "Rare"),
+    )
+
+    result = repository.craft(recipe)
+
+    assert result.name == "Mikstura lecznicza"
+    assert [item.name for item in repository.getItems()] == ["Mikstura lecznicza"]
+    assert repository.getItems()[0].rarity == "Rare"
+
+
+@pytest.mark.parametrize(
+    "item_names, choice, result_name",
+    [
+        (["Zioła lecznicze", "Zioła lecznicze"], "1", "Mikstura lecznicza"),
+        (["Ruda złota 1", "Ruda złota 1", "Ruda złota 2"], "2", "Złoty sztylet"),
+    ],
+    ids=["herb-recipe", "numbered-gold-ore-recipe"],
+)
+def test_main_menu_option_crafts_a_recipe(
+    repository, monkeypatch, capsys, item_names, choice, result_name
+):
+    for name in item_names:
+        repository.addItem(
+            MiscItem(repository.getNextItemId(), name, 0.1, 1, "Common")
+        )
+    app = GameVaultApp(repository)
+    monkeypatch.setattr("builtins.input", lambda prompt: choice)
+
+    assert app.handle_choice("20") is True
+
+    output = capsys.readouterr().out
+    assert result_name in output
+    assert "można wykonać" in output
+    assert [item.name for item in repository.getItems()] == [result_name]
 
 
 def test_random_loot_is_controlled_with_monkeypatch(repository, wait_until, monkeypatch):
