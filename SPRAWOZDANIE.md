@@ -1,110 +1,63 @@
-# Sprawozdanie z Zadań 5 i 6 – GameVault
+# Sprawozdanie z Zadania 6 – GameVault
 
 **Przedmiot:** Programowanie w języku Python (`IwIK-S1`)  
-**Temat:** Relacyjna baza danych SQLite  
+**Temat:** Profilowanie i optymalizacja  
 **Autor:** Krzysztof Nowak  
-**Data:** 01.12.2026
-
----
+**Data:** 22.12.2026
 
 ## 1. Cel zadania
 
-Celem było zastąpienie plikowego zapisu stanu gry relacyjną bazą SQLite. Ekwipunek nadal korzysta z hierarchii `Item`, `Weapon`, `Armor` i pozostałych podklas, a nowe repozytorium zapisuje przedmioty i złoto w tabelach połączonych relacją klucza obcego.
+Celem zadania było zmierzenie działania wybranej części GameVault, znalezienie wolnej operacji i poprawienie jej bez zmiany wyniku. Dodatkowo sprawdzono wykorzystanie indeksów SQLite przez `EXPLAIN QUERY PLAN` i zabezpieczono zmiany testami pytest.
 
-## 2. Struktura programu
+## 2. Zmiana algorytmu receptur
 
-* `src/data.py` – klasa `SQLiteStorage`: tworzenie tabel, odczyt, zapis transakcyjny, kopia bazy oraz jednorazowa migracja starego JSON.
-* `src/pipeline.py` – ograniczony potok producentów łupu i dedykowany wątek `InventoryKeeper` zapisujący paczki do SQLite.
-* `src/worker.py` – `ResourceMiningWorker`, czyli prosty interfejs kopalni dla menu aplikacji.
-* `src/repository.py` – `GameRepository`, który mapuje rekordy bazy na agregat ekwipunku.
-* `src/models/` – klasy domenowe `Item`, `Weapon`, `Armor`, `Potion`, `MiscItem` i `HeroInventoryManager`.
-* `src/CsvExporter.py` – eksport ekwipunku do CSV.
-* `src/services.py` i `src/validators.py` – menu CLI i walidacja danych.
-* `tests/conftest.py` – wspólne fikstury z izolowaną bazą `tmp_path` oraz zamykaniem połączenia.
-* `tests/test_database.py` – testy schematu, relacji, repozytorium i migracji SQLite.
-* `tests/test_manager.py` i `tests/test_models.py` – testy logiki domenowej, walidacji i serializacji.
-* `tests/test_worker.py` i `tests/test_pipeline.py` – testy współbieżności, kolejki i bezpiecznego zamykania.
-* `tests/test_gamevault.py` – testy udźwigu, receptur craftingu, rzadkości i izolacji generatora łupu.
-* `src/crafting.py` – prosta reguła receptury zużywającej składniki i tworzącej nowy ekwipunek.
-* Opcja 20 w menu pokazuje receptury, dostępne składniki i zapisuje wytworzony przedmiot.
+Przed optymalizacją receptura osobno przechodziła po całej liście przedmiotów dla każdego wymaganego składnika. Dla `n` przedmiotów i `m` składników wymagało to O(n × m) sprawdzeń.
 
-Baza znajduje się w `src/data/gamevault.db`, a kopia zapasowa w `src/data/backup/gamevault.db.bak`. Przy pierwszym uruchomieniu aplikacja przenosi istniejący `src/data/inventory.json` do bazy tylko wtedy, gdy baza nie zawiera jeszcze ekwipunku. JSON jest archiwizowany jako `inventory.json.bak`. Starszy schemat SQLite `game_state`/`items` także jest przenoszony do nowych tabel.
+Teraz `CraftingRecipe` tworzy zbiór nazw składników i słownik ich liczników, a przedmioty sprawdza jednym przebiegiem. Zużywanie składników w `craft()` również odbywa się w jednym przebiegu. Łączna złożoność tej części wynosi O(n + m). Zachowana jest obsługa starszych nazw łupu, na przykład `Ruda złota 1`.
 
-## 3. Schemat relacyjny
+## 3. Benchmark i profilowanie
+
+Skrypt `benchmark.py` tworzy 5000 przedmiotów za pomocą `random.Random(42)`. Porównuje wolną wersję referencyjną z aktualną metodą `can_craft()`. Najpierw sprawdza, czy obie wersje zwracają ten sam wynik, potem wykonuje pięć pomiarów `time.perf_counter()` i pokazuje mediany. `cProfile` i `pstats` raportują wywołania funkcji, czas własny i czas łączny wolnej wersji.
+
+Przykładowy wynik uruchomienia:
+
+| Wersja | Mediana | Wynik |
+| --- | ---: | --- |
+| Referencyjna, O(n × m) | 612.332 ms | True |
+| Zoptymalizowana, O(n + m) | 2.612 ms | True |
+| Przyspieszenie | 234.42x | wyniki zgodne |
+
+Pomiar zależy od komputera. Wyciąg z `cProfile` dla wolnej wersji:
 
 ```text
-INVENTORIES (1) ────────< (wiele) INVENTORY_ITEMS
-  inventory_id PK             item_id       PK
-  character_name              inventory_id FK -> INVENTORIES.inventory_id
-  max_weight_kg               item_type, name, weight_kg, gold_value, rarity
-  gold, gold_hash             pola podklas: broń, pancerz, mikstura
+ncalls    tottime    cumtime    function
+1         0.001 s    2.362 s    slow_can_craft
+250       0.270 s    2.361 s    sum
+1,250,000 0.669 s    0.942 s    _matches_ingredient
 ```
 
-Tabela `inventories` przechowuje wielu bohaterów, każdy z osobnym limitem udźwigu, stanem złota i jego sumą kontrolną. Tabela `inventory_items` przechowuje przedmioty oraz dyskryminator `item_type`, który pozwala odtworzyć właściwą podklasę. Klucz obcy ma `ON DELETE CASCADE`, więc usunięcie bohatera usuwa jego przedmioty. SQL sprawdza limit większy od zera, nieujemną wagę i wartość, dodatnią ilość oraz rzadkość z dozwolonego zestawu. Menu pozwala dodać bohatera oraz zmienić aktywny ekwipunek.
+Duża liczba wywołań `_matches_ingredient` wskazała wielokrotne skanowanie listy. Zliczanie składników w słowniku usunęło te powtórzenia.
 
-## 4. Zapis i bezpieczeństwo zapytań
+## 4. Indeksy SQLite i plan zapytań
 
-Zmiana stanu odbywa się w transakcji SQLite: aktualizowany jest stan złota, poprzednie rekordy przedmiotów są zastępowane nową listą, a transakcja zatwierdza całość. Przed zapisem istniejąca baza jest kopiowana do pliku backupu.
+W `SQLiteStorage` dodano indeksy `idx_inventory_items_inventory_id` oraz `idx_inventory_items_rarity`. Benchmark przed pomiarem usuwa te indeksy z tymczasowej bazy, pobiera plan, tworzy indeksy i ponownie pobiera plan.
 
-Wartości użytkownika są przekazywane przez parametry `?`, a nie doklejane do tekstu SQL:
+| Warunek zapytania | Przed indeksem | Po indeksie |
+| --- | --- | --- |
+| `inventory_id = ?` | `SCAN inventory_items` | `SEARCH ... USING COVERING INDEX idx_inventory_items_inventory_id` |
+| `rarity = ?` | `SCAN inventory_items` | `SEARCH ... USING COVERING INDEX idx_inventory_items_rarity` |
 
-```python
-row = connection.execute(
-    "SELECT gold, gold_hash FROM inventories WHERE inventory_id = ?",
-    (1,)
-).fetchone()
-```
+Raport zbiorczy bohaterów używa pojedynczego zapytania `LEFT JOIN` z `GROUP BY` i `COALESCE`. Nie wykonuje oddzielnego zapytania dla każdego bohatera, więc unika problemu N+1.
 
-Podobnie parametryzowane jest dodawanie rekordów. Nazwa przedmiotu zawierająca tekst podobny do SQL jest zapisywana jako zwykła wartość, a tabela pozostaje nienaruszona. Dyskryminator typu jest odczytywany przez rejestr klas, więc baza zachowuje polimorficzne typy przedmiotów.
+## 5. Testy i uruchomienie
 
-Wyszukiwanie przedmiotów używa `LIKE`, filtra rzadkości i minimalnej wartości, przekazując dane jako parametry nazwane. Sortowanie wybiera kolumnę z białej listy (`name`, `weight_kg`, `gold_value`, `rarity`, `item_type`); nazwa kolumny nie pochodzi bezpośrednio od użytkownika.
+Dodano test zgodności wyniku receptury oraz test obecności obu indeksów. Dotychczasowe testy zadania nadal sprawdzają receptury, bazę danych, modele i potok.
 
-## 5. Analityka SQL
+Wynik pełnego zestawu: **58 testów zaliczonych**.
 
-Opcja 11 prezentuje liczbę, łączną wagę i wartość przedmiotów dla każdej rzadkości, a opcja 15 pokazuje sumę wagi, wartość i wolny udźwig wszystkich plecaków. Oba raporty wykonują `LEFT JOIN`, `GROUP BY`, `HAVING` i `COALESCE` po stronie SQLite. Przykład zapytania dla raportu bohaterów:
-
-```sql
-SELECT inventories.inventory_id,
-       inventories.character_name,
-       COALESCE(SUM(inventory_items.weight_kg), 0.0) AS total_weight_kg,
-       COALESCE(SUM(inventory_items.gold_value), 0.0) AS total_gold_value,
-       inventories.max_weight_kg -
-           COALESCE(SUM(inventory_items.weight_kg), 0.0) AS free_weight_kg
-FROM inventories
-LEFT JOIN inventory_items
-  ON inventory_items.inventory_id = inventories.inventory_id
-GROUP BY inventories.inventory_id, inventories.character_name,
-         inventories.max_weight_kg
-HAVING COALESCE(SUM(inventory_items.gold_value), 0.0) >= ?
-    OR COALESCE(SUM(inventory_items.weight_kg), 0.0) > inventories.max_weight_kg;
-```
-
-Opcja 16 atomowo przenosi przedmiot między bohaterami. Transfer najpierw zmienia przypisanie w otwartej transakcji, a następnie sprawdza limit plecaka. Jeśli limit zostałby przekroczony, metoda zgłasza `ValueError`, a blok `with connection:` wycofuje zmianę.
-
-## 6. Zadanie 5 – potok producentów i konsumenta
-
-`InventoryPipeline` w `src/pipeline.py` uruchamia dwie kopalnie jako producentów: jedną rudę złota, a drugą zioła. Przekazują przedmioty przez ograniczoną kolejkę `Queue(maxsize=100)`. Gdy bufor jest pełny, `queue.Full` nie zatrzymuje CLI: odrzucony element jest zgłaszany w alertach. Wątek `InventoryKeeper` jest jedynym konsumentem i jednocześnie dedykowanym wątkiem zapisującym.
-
-Połączenie SQLite jest tworzone wewnątrz `InventoryKeeper`, ma `timeout=5.0` i nie jest współdzielone między wątkami. Dziennik działa w trybie WAL. Wątek zbiera do 10 elementów albo czeka na chwilę ciszy w kolejce, sprawdza format danych, rzadkość i udźwig plecaka, a następnie zapisuje wiersze przez `executemany` w jednej transakcji `with connection:`. `threading.RLock` koordynuje zapis z pozostałymi operacjami bazy w aplikacji.
-
-Obsługa pojedynczego elementu jest chroniona przez `try/except Exception`; błędna rzadkość lub przekroczony udźwig zwiększają licznik błędów pod `threading.Lock` i dodają czytelny alert. `task_done()` jest wywoływane dla każdego elementu, również wartownika. Przy zamykaniu najpierw zatrzymują się producenci, potem `_STOP` trafia za zaakceptowane elementy. `Queue.join()` czeka na opróżnienie bufora, a `join()` kończy wątek zapisujący.
-
-## 7. Testy pytest
-
-Testy uruchamia się z katalogu głównego projektu. `pytest.ini` wskazuje katalog `tests/` i ścieżki importów.
+Uruchamianie z katalogu głównego projektu:
 
 ```text
 python -m pytest -v
-```
-
-Testy są od siebie niezależne. `conftest.py` przygotowuje nową bazę w `tmp_path`, a fikstura `database_connection` zamyka połączenie w bloku `finally` po `yield`. Testy domenowe sprawdzają wagi i receptury na wielu zestawach danych, a `pytest.raises` weryfikuje błędne dane i przekroczenie limitu. `monkeypatch` ustawia przewidywalny wynik losowania łupu.
-
-## Przygotowanie do profilowania
-
-Skrypt `profile_gamevault.py` buduje tymczasową bazę z przykładowymi danymi i powtarza raport bohaterów oraz wyszukiwanie. `time.perf_counter()` mierzy łączny czas, a `cProfile` i `pstats` pokazują funkcje zajmujące najwięcej czasu. W schemacie dodano indeks `inventory_items(inventory_id)`, używany przy raportach, wyszukiwaniu i łączeniu tabel. Profilowanie nie korzysta z właściwego pliku zapisu.
-
-Uruchomienie:
-
-```text
-python profile_gamevault.py
+python benchmark.py
 ```

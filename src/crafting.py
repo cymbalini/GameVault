@@ -17,34 +17,46 @@ class CraftingRecipe:
         self.result = result
 
     def can_craft(self, inventory):
-        return all(
-            sum(
-                self._matches_ingredient(item.name, name)
-                for item in inventory.items
-            ) >= amount
-            for name, amount in self.ingredients.items()
-        )
+        counts = self._count_ingredients(inventory.items)
+        return all(counts[name] >= amount for name, amount in self.ingredients.items())
 
     def craft(self, inventory):
         if not self.can_craft(inventory):
             raise ValueError("Brakuje składników do wykonania przepisu.")
 
-        remaining_items = inventory.items
-        for name, amount in self.ingredients.items():
-            kept_items = []
-            removed = 0
-            for item in remaining_items:
-                if self._matches_ingredient(item.name, name) and removed < amount:
-                    removed += 1
-                else:
-                    kept_items.append(item)
-            remaining_items = kept_items
+        remaining_to_remove = dict(self.ingredients)
+        remaining_items = []
+        ingredient_names = set(self.ingredients)
+        for item in inventory.items:
+            name = self._find_ingredient_name(item.name, ingredient_names)
+            if name is not None and remaining_to_remove[name] > 0:
+                remaining_to_remove[name] -= 1
+            else:
+                remaining_items.append(item)
 
         crafted_inventory = HeroInventoryManager(inventory.max_weight_kg)
         for item in remaining_items:
             crafted_inventory.add_item(item)
         crafted_inventory.add_item(self.result)
         return crafted_inventory
+
+    def _count_ingredients(self, items):
+        counts = {name: 0 for name in self.ingredients}
+        ingredient_names = set(self.ingredients)
+        for item in items:
+            name = self._find_ingredient_name(item.name, ingredient_names)
+            if name is not None:
+                counts[name] += 1
+        return counts
+
+    @classmethod
+    def _find_ingredient_name(cls, item_name, ingredient_names):
+        if item_name in ingredient_names:
+            return item_name
+        base_name, separator, producer_number = item_name.rpartition(" ")
+        if separator and producer_number.isdigit() and base_name in ingredient_names:
+            return base_name
+        return None
 
     @staticmethod
     def _matches_ingredient(item_name, ingredient_name):

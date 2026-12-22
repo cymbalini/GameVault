@@ -79,6 +79,10 @@ class SQLiteStorage:
             "CREATE INDEX IF NOT EXISTS idx_inventory_items_inventory_id "
             "ON inventory_items(inventory_id)"
         )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_inventory_items_rarity "
+            "ON inventory_items(rarity)"
+        )
 
     def load(self, inventory_id=1):
         connection = self._connect()
